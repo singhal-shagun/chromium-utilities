@@ -174,9 +174,9 @@ Each selector must match exactly one element. This simplifies author expectation
   - The background worker POSTs the concatenated HTML as JSON `{ "html": "<concatenated>" }` to `POST {baseUrl}/api/html-elements-to-markdown`.
   - The companion returns a ZIP archive containing the Markdown and assets.
   - This bypasses cross-origin restrictions with remote LLMs and delegates credential and remote-API management to the local app.
-- The service worker runs the pre-flight health check with `GET {baseUrl}/api/companion-app-connection-test` (5s `AbortSignal.timeout`) before extraction.
-- The Options page "Test connection" button runs the same `GET {baseUrl}/api/companion-app-connection-test` health check, so a green Options check now confirms the conversion flow can reach the companion.
-- **Companion request-body limit.** The extension POSTs the full concatenated HTML as a JSON body, so the companion app's `express.json` parser must accept bodies up to at least `MAX_HTML_BYTES * 2` (where `MAX_HTML_BYTES` mirrors the client's 200 KB size guard).
+- The service worker runs the pre-flight health check with `GET {baseUrl}/api/companion-app-connection-test` (5s `AbortSignal.timeout`) before extraction via the shared `CompanionApi.checkCompanionHealth()` helper.
+- The Options page "Test connection" button runs the same `CompanionApi.checkCompanionHealth()` helper, surfacing server-provided JSON `{ error }` / `{ message }` details (or plain-text body) on non-OK responses so a green Options check confirms the conversion flow can reach a healthy companion.
+- **Companion request-body limit.** The extension POSTs the full concatenated HTML as a JSON body, so the companion app's `express.json` parser must accept bodies up to at least `MAX_HTML_BYTES * 2` (where `MAX_HTML_BYTES` mirrors the client's 1 MiB size guard).
   - The default 100 KiB Express limit returns an opaque HTML `413` for large pages before the app-level guard runs; this was fixed in the companion app's `server.js`.
 - **Host permissions** are declared in the manifest for `http://localhost/*` and `http://127.0.0.1/*`. For non-local companion URLs (and to inject/extract on the visited page) the extension also declares `optional_host_permissions` for `http://*/*` and `https://*/*` and requests them at runtime via `chrome.permissions.request`:
   - Options requests the specific companion origin on save.
@@ -184,7 +184,7 @@ Each selector must match exactly one element. This simplifies author expectation
 
 ### HTML size guard
 
-Abort conversion if concatenated outerHTML exceeds 200 * 1024 bytes to avoid large requests and unexpected billing.
+Abort conversion if concatenated outerHTML exceeds 1024 * 1024 bytes (1 MiB) to avoid oversized requests and unexpected billing.
 
 ### Picker selector heuristic
 
@@ -200,9 +200,11 @@ Abort conversion if concatenated outerHTML exceeds 200 * 1024 bytes to avoid lar
 |------|--------|------|
 | `manifest.json` | **exists** | MV3 manifest; `action` (no popup), `side_panel`, `options_ui`, `background.service_worker`. Permissions: `activeTab`, `scripting`, `storage`, `downloads`, `notifications`, `sidePanel`. `host_permissions`: `http://localhost/*`, `http://127.0.0.1/*`; `optional_host_permissions`: `http://*/*`, `https://*/*`. No `content_scripts` key (picker/extract are injected on demand). |
 | `src/background/service-worker.js` | **exists** | Orchestrator. Handles `chrome.runtime.onMessage` (`resolve-tab`, `check-permission`, `inject-picker`, `validate-selector`) and a long-lived port `html-markdown-convert` for the convert flow. Implements pre-flight (`/api/companion-app-connection-test`), `executeScript` extraction, `POST /api/html-elements-to-markdown`, ZIP download, and `chrome.notifications`. Includes a 20s keep-alive heartbeat while awaiting the companion. |
+| `src/core/companion-api.js` | **exists** | Shared UMD-style helper (`CompanionApi`) for `checkCompanionHealth()` and `readResponseErrorDetail()`, surfacing JSON `error`/`message` or text details on non-OK responses. |
 | `src/core/storage.js` | **exists** | Settings helper exposing `getSettings()` / `saveSettings()`. Persists `companionBaseUrl` to `chrome.storage.sync`. |
 | `src/core/slug.js` | **exists** | `slugify(text)` UMD-style helper (CommonJS + `window.slugify`). |
-| `src/content-scripts/extract.js` | **exists** | Injected on demand; attaches `extractBySelector(selector)` to `window.__HTML_TO_MD_EXTRACT`, returns `{ok, count, html, error}` using `outerHTML`. |
+| `src/vendor/purify.min.js` | **exists** | Vendored `dompurify` browser bundle, injected before `extract.js` by `ensureExtractInjected()`. |
+| `src/content-scripts/extract.js` | **exists** | Injected on demand; attaches `extractBySelector(selector)` to `window.__HTML_TO_MD_EXTRACT`, sanitizing `outerHTML` with `DOMPurify` (`USE_PROFILES: { html: true }`, stripping non-content tags, comments, and styling/framework attributes, and unwrapping `<span>`s inside `<pre>`/`<code>`) before returning `{ok, count, html, error}`. |
 | `src/content-scripts/picker.js` | **exists** | Injected on demand; hover overlay + click-to-capture; sends `{type: "html-markdown-picker-selection", selector}` (and `-cancelled` on Esc) to the side panel. |
 | `src/app/options/options.html` | **exists** | Options page markup: companion `baseUrl` input, Save, and Test connection. (No model-preference field.) |
 | `src/app/options/options.js` | **exists** | Saves `companionBaseUrl`; requests the companion origin permission on save; runs `GET {baseUrl}/api/companion-app-connection-test` for the health check (matching the service-worker pre-flight). |
@@ -228,7 +230,7 @@ Abort conversion if concatenated outerHTML exceeds 200 * 1024 bytes to avoid lar
   - `src/core/slug.js` with `slugify(text)`; UMD-style so it can be unit-tested under Node and loaded by the side panel.
 
 - [x] Implement content scripts (injected on demand)
-  - `src/content-scripts/extract.js`: attaches `extractBySelector(selector)` to `window.__HTML_TO_MD_EXTRACT`, returns `{ok, count, html, error}` from `outerHTML`.
+  - `src/vendor/purify.min.js` + `src/content-scripts/extract.js`: attaches `extractBySelector(selector)` to `window.__HTML_TO_MD_EXTRACT`, sanitizing `outerHTML` with `DOMPurify` (stripping non-content tags, comments, and styling/framework attributes) before returning `{ok, count, html, error}`.
   - `src/content-scripts/picker.js`: hover overlay; on click builds a heuristic CSS selector and sends `chrome.runtime.sendMessage({ type: "html-markdown-picker-selection", selector })`.
 
 - [x] Implement Background Service Worker
@@ -239,14 +241,14 @@ Abort conversion if concatenated outerHTML exceeds 200 * 1024 bytes to avoid lar
   - `src/app/options/options.html` + `options.js`: configure `companionBaseUrl`, request the companion origin permission on save, run `GET {baseUrl}/api/companion-app-connection-test` (matching the service-worker pre-flight). No model-preference field.
 
 - [x] Build Side Panel UI and wiring
-  - `src/app/sidepanel/*`: editable filename (`slugify(title)+'.md'`), dynamic selector rows (Add/Remove/Change), picker integration, 200 KB size guard, and three step indicators (Connection / Extraction / Upload & Download). `inferFilename()` is embedded in the side-panel IIFE.
+  - `src/app/sidepanel/*`: editable filename (`slugify(title)+'.md'`), dynamic selector rows (Add/Remove/Change), picker integration, 1 MiB size guard, and three step indicators (Connection / Extraction / Upload & Download). `inferFilename()` is embedded in the side-panel IIFE.
   - The side panel stays open after conversion (no popup).
 
 - [x] No popup files
   - The final version never used a popup; the toolbar opens the side panel directly.
 
 - [x] Tests and linting
-  - `tests/slug.test.js` covers `slugify` and a mirrored `inferFilename`. `npm test` (`node --test`), `npm run lint` (`eslint`), `npm run format` (`prettier`). No build step.
+  - `tests/slug.test.js` covers `slugify` and a mirrored `inferFilename`; `tests/companion-api.test.js` covers `readResponseErrorDetail` and `checkCompanionHealth` (including `503` error detail propagation and network error wrapping); `tests/extract.test.js` covers `SANITIZE_CONFIG` and `sanitizeHtml`. `npm test` (`node --test`), `npm run lint` (`eslint`), `npm run format` (`prettier`). No build step.
 
 - [x] Manual end-to-end verification
   - Loaded unpacked in `chrome://extensions` and verified end-to-end: toolbar opens side panel, Options health-check, picker, single/multi-row flows, size-guard, and download/save-as.

@@ -58,15 +58,7 @@
         setStatus("Testing companion app connection…", "info")
 
         try {
-            const response = await fetch(
-                `${baseUrl.replace(/\/+$/, "")}/api/companion-app-connection-test`,
-                {
-                    method: "GET"
-                }
-            )
-            if (!response.ok) {
-                throw new Error(`Health check returned ${response.status}`)
-            }
+            await CompanionApi.checkCompanionHealth(baseUrl)
             setStatus("Companion app responded successfully.", "success")
         } catch (error) {
             setStatus(`Companion app is unavailable: ${error.message}`, "error")

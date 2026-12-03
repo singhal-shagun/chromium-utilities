@@ -1,10 +1,10 @@
 ; (function () {
     "use strict"
 
-    importScripts("../core/constants.js")
+    importScripts("../core/constants.js", "../core/companion-api.js")
 
     const DEFAULT_BASE_URL = globalThis.COMPANION_DEFAULT_BASE_URL
-    const MAX_HTML_BYTES = 200 * 1024
+    const MAX_HTML_BYTES = 1024 * 1024
 
     // ─── Injected content ───────────────────────────────────────────
 
@@ -16,7 +16,10 @@
         try {
             await chrome.scripting.executeScript({
                 target: { tabId },
-                files: ["src/content-scripts/extract.js"]
+                files: [
+                    "src/vendor/purify.min.js",
+                    "src/content-scripts/extract.js"
+                ]
             })
         } catch (err) {
             throw new Error(`Failed to inject extract script: ${err.message}`)
@@ -36,30 +39,6 @@
                 }
             })
         })
-    }
-
-    // ─── Pre-flight health check ────────────────────────────────────
-
-    async function healthCheck(baseUrl) {
-        const url = `${baseUrl.replace(/\/+$/, "")}/api/companion-app-connection-test`
-        let response
-        try {
-            response = await fetch(url, {
-                method: "GET",
-                signal: AbortSignal.timeout(5000)
-            })
-        } catch (err) {
-            // fetch throws a generic "Failed to fetch" (TypeError) when the
-            // companion app is not running / not reachable. Make it actionable.
-            throw new Error(
-                `Companion app not reachable at ${baseUrl}. ` +
-                `Make sure it is running and allowed (host_permissions). ` +
-                `Original error: ${err.message}`
-            )
-        }
-        if (!response.ok) {
-            throw new Error(`Health check returned ${response.status}`)
-        }
     }
 
     // ─── Extraction ─────────────────────────────────────────────────
@@ -142,15 +121,11 @@
                 })
             })
             if (!response.ok) {
-                let detail = ""
-                try {
-                    const body = await response.text()
-                    detail = body ? ` — ${body.slice(0, 500)}` : ""
-                } catch {
-                    // ignore read errors
-                }
+                const detail = await CompanionApi.readResponseErrorDetail(response)
                 throw new Error(
-                    `Companion app returned ${response.status}${detail}`
+                    detail
+                        ? `Companion app returned ${response.status}: ${detail}`
+                        : `Companion app returned ${response.status}`
                 )
             }
             // The response is a ZIP archive (binary blob)
@@ -466,7 +441,7 @@
                 // ── Step 1: Pre-flight health check ────────────────────────
                 const settings = await getSettings()
                 const baseUrl = settings.companionBaseUrl || DEFAULT_BASE_URL
-                await healthCheck(baseUrl)
+                await CompanionApi.checkCompanionHealth(baseUrl)
                 port.postMessage({ step: "connection", status: "success" })
 
                 // ── Step 2: Extraction ─────────────────────────────────────

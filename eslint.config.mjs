@@ -27,6 +27,8 @@ const chromeGlobals = {
 
 /** Extension-specific module globals */
 const moduleGlobals = {
+  CompanionApi: "readonly",
+  DOMPurify: "readonly",
   HtmlMarkdownStorage: "readonly",
   slugify: "readonly",
   __HTML_TO_MD_EXTRACT: "readonly",
@@ -86,6 +88,6 @@ export default [
     }
   },
   {
-    ignores: ["node_modules/**", "*.mjs", "*.cjs"]
+    ignores: ["node_modules/**", "src/vendor/**", "*.mjs", "*.cjs"]
   }
 ]
