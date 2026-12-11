@@ -189,6 +189,28 @@
         })
     }
 
+    const WATCHLISTS_ENDPOINT = "/api/nse/watchlists"
+
+    async function fetchCompanionJson(path, options = {}, timeoutMs = 8000) {
+        const settings = await getSettings()
+        const baseUrl = (settings.companionBaseUrl || DEFAULT_BASE_URL).replace(
+            /\/+$/,
+            ""
+        )
+        const cleanPath = path.replace(/^\/+/, "")
+        const response = await fetch(`${baseUrl}/${cleanPath}`, {
+            ...options,
+            signal: AbortSignal.timeout(timeoutMs)
+        })
+        if (!response.ok) {
+            const detail = await CompanionApi.readResponseErrorDetail(response)
+            throw new Error(
+                `Server returned ${response.status}${detail ? ` — ${detail}` : ""}`
+            )
+        }
+        return response.json()
+    }
+
     // ─── Message handler (side panel ↔ service worker) ─────────────
 
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -229,45 +251,31 @@
                         )
                     }
 
-                    const settings = await getSettings()
-                    const baseUrl =
-                        settings.companionBaseUrl || DEFAULT_BASE_URL
                     const endpoint =
                         msg.watchlistImportEndpoint ||
                         "/api/portfolio-watchlist/import-from-screener"
 
-                    const cleanBaseUrl = baseUrl.replace(/\/+$/, "")
-                    const cleanEndpoint = endpoint.replace(/^\/+/, "")
-                    const fullImportUrl = `${cleanBaseUrl}/${cleanEndpoint}`
-
                     const heartbeat = createHeartbeat()
                     heartbeat.start()
                     try {
-                        const response = await fetch(fullImportUrl, {
-                            method: "POST",
-                            headers: {
-                                "Content-Type":
-                                    "application/json; charset=utf-8"
+                        const resultData = await fetchCompanionJson(
+                            endpoint,
+                            {
+                                method: "POST",
+                                headers: {
+                                    "Content-Type":
+                                        "application/json; charset=utf-8"
+                                },
+                                body: JSON.stringify({
+                                    symbols: symbols,
+                                    action: msg.action,
+                                    ...(msg.watchlistId
+                                        ? { watchlistId: msg.watchlistId }
+                                        : {})
+                                })
                             },
-                            body: JSON.stringify({
-                                symbols: symbols,
-                                action: msg.action
-                            }),
-                            signal: AbortSignal.timeout(15000)
-                        })
-
-                        if (!response.ok) {
-                            let detail = ""
-                            try {
-                                const body = await response.text()
-                                detail = body ? ` — ${body.slice(0, 500)}` : ""
-                            } catch (_) { }
-                            throw new Error(
-                                `Server returned ${response.status}${detail}`
-                            )
-                        }
-
-                        const resultData = await response.json()
+                            15000
+                        )
                         const importedCount = Array.isArray(resultData.added)
                             ? resultData.added.length
                             : (resultData.importedCount ?? symbols.length)
@@ -292,6 +300,8 @@
                             added: resultData.added || [],
                             duplicates: resultData.duplicates || [],
                             invalid: resultData.invalid || [],
+                            watchlistId: resultData.watchlistId || msg.watchlistId || "",
+                            watchlistName: resultData.watchlistName || "",
                             symbols: symbols
                         })
                     } finally {
@@ -308,6 +318,24 @@
             }
 
             doImport()
+            return true
+        }
+
+        if (msg.type === "get-watchlists") {
+            fetchCompanionJson(WATCHLISTS_ENDPOINT, { method: "GET" })
+                .then((watchlists) => sendResponse({ ok: true, watchlists }))
+                .catch((err) => sendResponse({ ok: false, error: err.message }))
+            return true
+        }
+
+        if (msg.type === "create-watchlist") {
+            fetchCompanionJson(WATCHLISTS_ENDPOINT, {
+                method: "POST",
+                headers: { "Content-Type": "application/json; charset=utf-8" },
+                body: JSON.stringify({ name: msg.name })
+            })
+                .then((watchlist) => sendResponse({ ok: true, watchlist }))
+                .catch((err) => sendResponse({ ok: false, error: err.message }))
             return true
         }
 

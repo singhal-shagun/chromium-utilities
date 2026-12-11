@@ -239,6 +239,66 @@ button:disabled {
     gap: 8px;
 }
 
+.watchlist-target-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.watchlist-target-group label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #374151;
+}
+
+.watchlist-select-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+
+.watchlist-select-row select {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    padding: 6px 8px;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    background: #fff;
+    color: #111827;
+}
+
+.icon-btn {
+    width: auto;
+    padding: 6px 10px;
+    flex-shrink: 0;
+}
+
+.new-watchlist-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin-top: 4px;
+}
+
+.new-watchlist-row[hidden] {
+    display: none;
+}
+
+.new-watchlist-row input {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    padding: 6px 8px;
+}
+
+.new-watchlist-row button {
+    width: auto;
+    padding: 6px 10px;
+    font-size: 12px;
+    flex-shrink: 0;
+}
+
 .radio-group {
     display: flex;
     flex-direction: column;

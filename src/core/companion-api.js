@@ -36,6 +36,14 @@
             // Not JSON — fall back to raw text below
         }
 
+        if (/^<!doctype\s+html|^<html[\s>]/i.test(trimmed)) {
+            const titleMatch = trimmed.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+            const title = titleMatch ? titleMatch[1].trim() : ""
+            return title
+                ? title.slice(0, MAX_ERROR_DETAIL_CHARS)
+                : response.statusText || "Service unavailable"
+        }
+
         return trimmed.slice(0, MAX_ERROR_DETAIL_CHARS)
     }
 

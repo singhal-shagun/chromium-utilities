@@ -1,7 +1,8 @@
 ; (function (global) {
     const DEFAULT_SETTINGS = {
         companionBaseUrl: global.COMPANION_DEFAULT_BASE_URL,
-        watchlistImportEndpoint: "/api/portfolio-watchlist/import-from-screener"
+        watchlistImportEndpoint: "/api/portfolio-watchlist/import-from-screener",
+        selectedWatchlistId: ""
     }
 
     function getSettings() {
@@ -24,7 +25,11 @@
                     DEFAULT_SETTINGS.companionBaseUrl,
                 watchlistImportEndpoint:
                     settings.watchlistImportEndpoint ||
-                    DEFAULT_SETTINGS.watchlistImportEndpoint
+                    DEFAULT_SETTINGS.watchlistImportEndpoint,
+                selectedWatchlistId:
+                    settings.selectedWatchlistId !== undefined
+                        ? settings.selectedWatchlistId
+                        : DEFAULT_SETTINGS.selectedWatchlistId
             }
 
             chrome.storage.sync.set(syncSettings, () => {

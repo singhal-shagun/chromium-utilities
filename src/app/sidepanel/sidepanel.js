@@ -49,6 +49,28 @@
             "change",
             saveWatchlistEndpoint
         )
+        $("#watchlist-select").addEventListener(
+            "change",
+            handleWatchlistSelectChange
+        )
+        $("#refresh-watchlists-btn").addEventListener(
+            "click",
+            loadWatchlists
+        )
+        $("#create-watchlist-btn").addEventListener(
+            "click",
+            handleCreateWatchlist
+        )
+        $("#cancel-new-watchlist-btn").addEventListener(
+            "click",
+            hideNewWatchlistRow
+        )
+        $("#new-watchlist-name").addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+                e.preventDefault()
+                handleCreateWatchlist()
+            }
+        })
         $("#tab-html-markdown").addEventListener("click", () =>
             switchTab("tab-html-markdown")
         )
@@ -79,6 +101,8 @@
             } else {
                 switchTab("tab-html-markdown")
             }
+
+            loadWatchlists()
         } catch (error) {
             setStatus(`Unable to initialize:\n${fmtErr(error)}`, "error")
         }
@@ -254,6 +278,166 @@
 
     // ─── Watchlist flow ─────────────────────────────────────────────
 
+    const NEW_WATCHLIST_VALUE = "__new__"
+
+    async function loadWatchlists() {
+        const select = $("#watchlist-select")
+        const refreshBtn = $("#refresh-watchlists-btn")
+        if (!select) return
+
+        select.disabled = true
+        if (refreshBtn) refreshBtn.disabled = true
+        select.innerHTML = '<option value="">Loading watchlists...</option>'
+
+        try {
+            const resp = await chrome.runtime.sendMessage({
+                type: "get-watchlists"
+            })
+            if (!resp || !resp.ok) {
+                throw new Error(resp?.error || "Unable to load watchlists.")
+            }
+
+            const watchlists = Array.isArray(resp.watchlists)
+                ? resp.watchlists
+                : []
+            renderWatchlistOptions(watchlists)
+            select.disabled = false
+            if ($("#watchlist-status")?.classList.contains("error")) {
+                setWatchlistStatus("", "")
+            }
+        } catch (err) {
+            select.innerHTML =
+                '<option value="">Companion app offline — click ↻</option>'
+            select.disabled = true
+            setWatchlistStatus(
+                `Could not load watchlists: ${err.message}`,
+                "error"
+            )
+        } finally {
+            if (refreshBtn) refreshBtn.disabled = false
+        }
+    }
+
+    function renderWatchlistOptions(watchlists, preferredId) {
+        const select = $("#watchlist-select")
+        if (!select) return
+        select.innerHTML = ""
+
+        for (const wl of watchlists) {
+            const opt = document.createElement("option")
+            opt.value = wl.id
+            const countLabel =
+                typeof wl.count === "number" ? ` (${wl.count})` : ""
+            opt.textContent = `${wl.name}${countLabel}`
+            select.appendChild(opt)
+        }
+
+        const newOpt = document.createElement("option")
+        newOpt.value = NEW_WATCHLIST_VALUE
+        newOpt.textContent = "+ New watchlist..."
+        select.appendChild(newOpt)
+
+        const targetId =
+            preferredId || state.settings?.selectedWatchlistId || ""
+        const hasTarget = watchlists.some((w) => w.id === targetId)
+
+        if (hasTarget) {
+            select.value = targetId
+        } else if (watchlists.length > 0) {
+            select.value = watchlists[0].id
+            saveSelectedWatchlistId(watchlists[0].id)
+        } else {
+            select.value = NEW_WATCHLIST_VALUE
+            showNewWatchlistRow()
+        }
+    }
+
+    async function saveSelectedWatchlistId(watchlistId) {
+        if (!state.settings) return
+        state.settings.selectedWatchlistId = watchlistId
+        try {
+            await HtmlMarkdownStorage.saveSettings(state.settings)
+        } catch (_) {
+            // Non-fatal persistence failure
+        }
+    }
+
+    function showNewWatchlistRow() {
+        const row = $("#new-watchlist-row")
+        const input = $("#new-watchlist-name")
+        if (row) row.hidden = false
+        if (input) {
+            input.value = ""
+            input.focus()
+        }
+    }
+
+    function hideNewWatchlistRow() {
+        const row = $("#new-watchlist-row")
+        const select = $("#watchlist-select")
+        if (row) row.hidden = true
+        if (select && select.value === NEW_WATCHLIST_VALUE) {
+            const fallback =
+                state.settings?.selectedWatchlistId ||
+                Array.from(select.options).find(
+                    (o) => o.value && o.value !== NEW_WATCHLIST_VALUE
+                )?.value ||
+                ""
+            select.value = fallback
+        }
+    }
+
+    function handleWatchlistSelectChange() {
+        const select = $("#watchlist-select")
+        if (!select) return
+        if (select.value === NEW_WATCHLIST_VALUE) {
+            showNewWatchlistRow()
+        } else {
+            const row = $("#new-watchlist-row")
+            if (row) row.hidden = true
+            if (select.value) {
+                saveSelectedWatchlistId(select.value)
+            }
+        }
+    }
+
+    async function handleCreateWatchlist() {
+        const input = $("#new-watchlist-name")
+        const createBtn = $("#create-watchlist-btn")
+        const name = input ? input.value.trim() : ""
+        if (!name) {
+            setWatchlistStatus("Please enter a watchlist name.", "error")
+            return
+        }
+
+        if (createBtn) createBtn.disabled = true
+        setWatchlistStatus("Creating watchlist...", "info")
+        try {
+            const resp = await chrome.runtime.sendMessage({
+                type: "create-watchlist",
+                name
+            })
+            if (!resp || !resp.ok || !resp.watchlist) {
+                throw new Error(resp?.error || "Failed to create watchlist.")
+            }
+
+            const row = $("#new-watchlist-row")
+            if (row) row.hidden = true
+            await saveSelectedWatchlistId(resp.watchlist.id)
+            await loadWatchlists()
+            const select = $("#watchlist-select")
+            if (select) select.value = resp.watchlist.id
+            setWatchlistStatus(
+                `Created watchlist "${resp.watchlist.name}".`,
+                "success"
+            )
+        } catch (err) {
+            setWatchlistStatus(err.message, "error")
+        } finally {
+            if (createBtn) createBtn.disabled = false
+        }
+    }
+
     async function saveWatchlistEndpoint() {
         const val = $("#watchlist-endpoint").value.trim()
         if (!val) return
@@ -291,12 +475,22 @@
                 return
             }
 
+            const watchlistId = $("#watchlist-select")?.value || ""
+            if (!watchlistId || watchlistId === NEW_WATCHLIST_VALUE) {
+                setWatchlistStatus(
+                    "Please select or create a target watchlist first.",
+                    "error"
+                )
+                btn.disabled = false
+                return
+            }
+
             const actionVal = document.querySelector(
                 'input[name="watchlist-action"]:checked'
             ).value
             const endpointVal =
                 $("#watchlist-endpoint").value.trim() ||
-                "/api/portfolio-watchlist/import-from-screener"
+                HtmlMarkdownStorage.DEFAULT_SETTINGS.watchlistImportEndpoint
 
             setWatchlistStatus("Scanning page and importing...", "info")
 
@@ -304,6 +498,7 @@
                 type: "import-watchlist",
                 tabId: tab.tabId,
                 action: actionVal,
+                watchlistId,
                 watchlistImportEndpoint: endpointVal
             })
 
@@ -316,13 +511,17 @@
                 )
             }
 
-            let statusMsg = `Successfully imported ${resp.importedCount} stocks.`
+            const targetLabel = resp.watchlistName
+                ? ` into "${resp.watchlistName}"`
+                : ""
+            let statusMsg = `Successfully imported ${resp.importedCount} stocks${targetLabel}.`
             if ((resp.skippedCount || 0) > 0 || (resp.duplicatesCount || 0) > 0) {
                 statusMsg += ` (skipped: ${resp.skippedCount || 0} non-NSE, ${resp.duplicatesCount || 0} duplicate(s)).`
             }
 
             setWatchlistStatus(statusMsg, "success")
             renderImportResults(resp)
+            loadWatchlists()
         } catch (err) {
             setWatchlistStatus(fmtErr(err), "error")
         } finally {

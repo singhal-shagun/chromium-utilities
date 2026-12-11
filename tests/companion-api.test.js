@@ -27,6 +27,14 @@ test("readResponseErrorDetail falls back to plain text when not JSON", async () 
     assert.equal(detail, "Bad Gateway")
 })
 
+test("readResponseErrorDetail extracts title from HTML error pages", async () => {
+    const html =
+        "<!DOCTYPE html><html lang=\"en\"><head><title>502 - Bad Gateway</title><style>body{}</style></head><body>Oops</body></html>"
+    const res = new Response(html, { status: 502, statusText: "Bad Gateway" })
+    const detail = await readResponseErrorDetail(res)
+    assert.equal(detail, "502 - Bad Gateway")
+})
+
 test("readResponseErrorDetail returns empty string for empty body", async () => {
     const res = new Response("", { status: 503 })
     const detail = await readResponseErrorDetail(res)

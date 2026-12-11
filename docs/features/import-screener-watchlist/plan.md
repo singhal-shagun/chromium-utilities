@@ -12,7 +12,7 @@ Provides a mechanism for users to manually trigger the import of screened compan
 
 1. The extension checks if the active tab's URL matches `SCREENER_SCREEN_URL_PATTERN`.
 2. If it does not match, the extension shows an informative message: "This feature is designed to work only on URLs matching the `https://www.screener.in/screens/*` pattern."
-3. If it matches, the side panel script requests the Background Service Worker to orchestrate the import, passing the `watchlistImportEndpoint` setting and chosen action (append or overwrite).
+3. If it matches, the side panel script requests the Background Service Worker to orchestrate the import, passing the `watchlistImportEndpoint`, target `watchlistId`, and chosen action (append or overwrite).
 4. The Background Service Worker runs a DOM scanner query on the active tab for target `tr[data-row-company-id]` table rows to extract company symbols, combines the storage-cached `companionBaseUrl` and `watchlistImportEndpoint` settings into `fullImportUrl`, and completes both stock validation and database commits in a single bulk API request (`POST fullImportUrl`) before notifying the side panel.
 
 **Repeated Values:**
@@ -29,7 +29,8 @@ Provides a mechanism for users to manually trigger the import of screened compan
 - An "Import into Watchlist" action button inside the Watchlist Import tab panel.
 - URL-validation check that alerts the user if the active tab is not a matching Screener screen URL.
 - Visual DOM selector parser running in the active tab to scrape company tickers/symbols specifically from target `tr` rows under the query chain `body > main > div.card.card-large > div.responsive-holder.fill-card-width > table > tbody > tr` that carry the `data-row-company-id` attribute.
-- A toggle/radio selection option in the Watchlist Import tab letting the user choose between appending to or overwriting the existing watchlist *before* initiating the action.
+- A **Target Watchlist** `<select>` dropdown in the Watchlist Import tab populated from `GET /api/nse/watchlists`, remembering the last-selected `watchlistId` in extension storage, plus an inline **"+ New watchlist..."** option (`POST /api/nse/watchlists`).
+- A toggle/radio selection option in the Watchlist Import tab letting the user choose between appending to or overwriting the selected watchlist *before* initiating the action.
 - Single unified API call (`POST fullImportUrl`) triggered by the Background Service Worker executing both validation and import actions on the server.
 - Toast notifications for reporting the success or failure of the import run.
 
@@ -61,27 +62,27 @@ sequenceDiagram
   else URL does not match
     SP->>SP: switchTab("tab-html-markdown")
   end
-  U->>SP: Select Action (Append/Overwrite) & click "Import into Watchlist"
+  U->>SP: Select Target Watchlist, Action (Append/Overwrite) & click "Import into Watchlist"
   SP->>SP: Check active tab URL
   alt URL does not match SCREENER_SCREEN_URL_PATTERN
     SP->>U: Display "Designed to work only on Screener screen pages"
   else URL matches SCREENER_SCREEN_URL_PATTERN
-    SP->>SW: Request Import (payload: { watchlistImportEndpoint, action })
+    SP->>SW: Request Import (payload: { watchlistImportEndpoint, action, watchlistId })
     SW->>T: executeScript(screenerScanner)
     T->>T: Query Selector: body > main > div.card.card-large > div.responsive-holder.fill-card-width > table > tbody > tr[data-row-company-id]
     T->>T: Extract symbols from /company/{SYMBOL}/ URL links
     T-->>SW: Return extracted symbols list
     SW->>SW: Load companionBaseUrl from storage
     SW->>SW: Construct fullImportUrl = base_url + endpoint_url
-    SW->>API: POST fullImportUrl (payload: { symbols: [...], action: 'append'|'overwrite' })
+    SW->>API: POST fullImportUrl (payload: { symbols: [...], action: 'append'|'overwrite', watchlistId })
     API->>DB: Query nse_securities to filter valid NSE symbols
     DB-->>API: Return valid NSE stocks
     alt action is Overwrite
-      API->>DB: DELETE FROM stocks WHERE list = 'watchlist'
+      API->>DB: DELETE FROM watchlist_stocks WHERE watchlist_id = ?
     end
-    API->>DB: INSERT OR IGNORE INTO stocks (list, symbol, company_name)
+    API->>DB: INSERT INTO watchlist_stocks (id, watchlist_id, symbol, company_name, added_at)
     DB-->>API: Completion status
-    API-->>SW: 200 OK (returns { added: [...], duplicates: [...], invalid: [...] })
+    API-->>SW: 200 OK (returns { watchlistId, watchlistName, added: [...], duplicates: [...], invalid: [...] })
     SW-->>SP: Send completion payload { ok: true, importedCount, skippedCount, duplicatesCount, added, duplicates, invalid, symbols }
     SP->>U: Display status counts & render interactive result details table in UI (#import-results-container)
     SW->>SW: Trigger chrome.notifications (Toast with "Watchlist Import" context)
@@ -96,20 +97,22 @@ sequenceDiagram
 
 | Path | Action | Purpose |
 | ------ | -------- | --------- |
-| `src/core/storage.js` | **modified** | Update default settings object to include `watchlistImportEndpoint` initialized to its default endpoint path. |
+| `src/core/storage.js` | **modified** | Update default settings object to include `watchlistImportEndpoint` and `selectedWatchlistId`. |
+| `src/core/companion-api.js` | **modified** | Update `readResponseErrorDetail()` to extract `<title>` from HTML error pages (e.g. `502 - Bad Gateway`) instead of exposing raw HTML/CSS. |
 | `src/content-scripts/screener-scanner.js` | **added** | Content script that queries `body > main > div.card.card-large > div.responsive-holder.fill-card-width > table > tbody > tr[data-row-company-id]` to extract symbol tokens from link hrefs (matching `/company/(.+)/`). Exposed as `window.__SCREENER_SCAN`. |
-| `src/background/service-worker.js` | **modified** | Handles `import-watchlist` message: injects `screener-scanner.js` via `chrome.scripting.executeScript`, invokes `window.__SCREENER_SCAN()`, loads `companionBaseUrl` from storage, constructs `fullImportUrl`, dispatches the POST request with `{ symbols, action }`, manages keep-alive heartbeats, fires `chrome.notifications` (with `contextMessage` "Watchlist Import"), and sends the result back to the side panel including status-specific array categorizations (`added`, `duplicates`, `invalid`, `symbols`). Also updated `showNotification()` to accept an optional `contextMessage` parameter. |
-| `src/app/sidepanel/sidepanel.html` | **modified** | Restructured into a **tabbed layout** with `<nav class="tabs-header">` containing two tab buttons (`HTML → MD` and `Watchlist Import`). Each tab has a corresponding `<div class="tab-panel">` with its own `<header>` (title + description). The Watchlist Import panel contains append/overwrite radio options, an "Import into Watchlist" button, a collapsible `<details>` settings section with the `watchlistImportEndpoint` input, a status message area, and a `#import-results-container` to render detailed results. Page title changed to "Chromium Utilities". |
-| `src/app/sidepanel/sidepanel.js` | **modified** | Added `switchTab(tabId)` function to toggle tab visibility, tab button click handlers in `bindEvents()`, and URL-based auto-tab-selection in `loadInitialState()` (if active tab URL matches `SCREENER_SCREEN_URL_PATTERN`, auto-switches to "Watchlist Import" tab). Added `handleWatchlistImport()` (validates URL, reads action radio & endpoint, dispatches `import-watchlist` message), `saveWatchlistEndpoint()` (persists to `chrome.storage.sync`), `setWatchlistStatus()` helper, and `renderImportResults()` to construct an interactive table displaying the import status of each captured stock. |
-| `src/app/sidepanel/sidepanel.css` | **modified** | Added `.tabs-header`, `.tab-button` (with active state border styling), `.tab-panel` (hidden by default, shown when `.active`), `.watchlist-section`, `.watchlist-controls`, `.radio-group`, `.watchlist-settings`, and `.watchlist-status` (with `.error`, `.success`, `.info` color variants) styles. Added styling for `.import-results-container`, `.import-table`, and status label classes (`.status-added`, `.status-duplicate`, `.status-invalid`). |
+| `src/background/service-worker.js` | **modified** | Added `fetchCompanionJson()` helper, `get-watchlists` (`GET /api/nse/watchlists`), and `create-watchlist` (`POST /api/nse/watchlists`) handlers; updated `import-watchlist` to send `watchlistId`, return `watchlistName`, manage keep-alive heartbeats, and fire `chrome.notifications`. |
+| `src/app/sidepanel/sidepanel.html` | **modified** | Restructured into a **tabbed layout** (`HTML → MD` and `Watchlist Import`). Added the **Target Watchlist** `<select>` dropdown, refresh (`↻`) button, inline `#new-watchlist-row` creation controls, append/overwrite radio options, "Import into Watchlist" button, collapsible `<details>` endpoint setting, status area, and `#import-results-container`. |
+| `src/app/sidepanel/sidepanel.js` | **modified** | Added `switchTab()`, `loadWatchlists()`, inline watchlist creation (`handleCreateWatchlist()`), persisted `selectedWatchlistId`, stale-error clearing on retry, `handleWatchlistImport()` (including `watchlistId`), and `renderImportResults()`. |
+| `src/app/sidepanel/sidepanel.css` | **modified** | Added styles for `.tabs-header`, `.tab-button`, `.tab-panel`, `.watchlist-section`, `.watchlist-target-group`, `.watchlist-select-row`, `.new-watchlist-row`, `.watchlist-controls`, `.radio-group`, `.watchlist-settings`, `.watchlist-status`, and `.import-table`. |
 
 ### Watchlist Application (shagun-agent)
 
 | Path | Action | Purpose |
 | ------ | -------- | --------- |
-| `server/db/stocks.js` | **modified** | Implement the `importWatchlistFromScreener(symbols, action)` function, which validates symbols, clears the watchlist (for overwrite), inserts valid NSE stocks, and returns lists (`added`, `duplicates`, and `invalid`) along with metrics summary (`importedCount`, `skippedCount`) representing the outcomes of checked symbols inside a SQLite transaction. |
-| `server/routes/nseStocksRoute.js` | **modified** | Expose and export a named route controller function `importFromScreener(req, res)` that validates target payload structure and delegates to the database controller. |
+| `server/db/stocks.js` | **modified** | Implement `importWatchlistFromScreener(symbols, action, watchlistId)`, which resolves the target watchlist (or default), preloads existing symbols into a `Set` for `O(1)` duplicate checks, clears `watchlist_stocks` for that `watchlistId` (on overwrite), inserts valid NSE stocks, and returns `{ watchlistId, watchlistName, added, duplicates, invalid, importedCount, skippedCount }` inside a SQLite transaction. |
+| `server/routes/nseStocksRoute.js` | **modified** | Expose and export a named route controller function `importFromScreener(req, res)` that validates target payload structure (including optional `watchlistId`) and delegates to the database controller. |
 | `server/server.js` | **modified** | Import `importFromScreener` from the stocks route file and register `POST /api/portfolio-watchlist/import-from-screener` on the Express API router. |
+| `src/app/(tabs)/portfolio-watchlist.tsx` | **modified** | Refresh named watchlists via `fetchWatchlists()` when switching to the `Watchlists` tab or when the browser tab regains focus/visibility. |
 
 ---
 

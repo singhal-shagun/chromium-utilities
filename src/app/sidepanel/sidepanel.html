@@ -82,6 +82,42 @@
 
                 <section class="watchlist-section">
                     <div class="watchlist-controls">
+                        <div class="watchlist-target-group">
+                            <label for="watchlist-select">Target Watchlist</label>
+                            <div class="watchlist-select-row">
+                                <select id="watchlist-select" disabled>
+                                    <option value="">Loading watchlists...</option>
+                                </select>
+                                <button
+                                    id="refresh-watchlists-btn"
+                                    type="button"
+                                    class="secondary icon-btn"
+                                    title="Refresh watchlists"
+                                    aria-label="Refresh watchlists">
+                                    ↻
+                                </button>
+                            </div>
+                            <div id="new-watchlist-row" class="new-watchlist-row" hidden>
+                                <input
+                                    id="new-watchlist-name"
+                                    type="text"
+                                    maxlength="60"
+                                    placeholder="New watchlist name" />
+                                <button
+                                    id="create-watchlist-btn"
+                                    type="button"
+                                    class="secondary">
+                                    Create
+                                </button>
+                                <button
+                                    id="cancel-new-watchlist-btn"
+                                    type="button"
+                                    class="secondary">
+                                    Cancel
+                                </button>
+                            </div>
+                        </div>
+
                         <div class="radio-group">
                             <label>
                                 <input
