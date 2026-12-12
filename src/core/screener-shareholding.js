@@ -29,7 +29,11 @@
             /<section\b[^>]*\bid=["']shareholding["'][^>]*>([\s\S]*?)<\/section>/i
         )
         if (!sectionMatch) {
-            return { ok: false, reason: "Missing #shareholding section" }
+            return {
+                ok: false,
+                code: "missing_shareholding",
+                reason: "Missing #shareholding section"
+            }
         }
 
         const sectionHtml = sectionMatch[1]
@@ -44,7 +48,7 @@
             while ((cellMatch = cellRegex.exec(rowHtml)) !== null) {
                 cells.push(cellMatch[1])
             }
-            if (cells.length < 3) continue
+            if (cells.length < 2) continue
 
             const label = stripTags(cells[0])
             if (!/^public\b/i.test(label)) continue
@@ -57,6 +61,8 @@
             if (values.length < 2) {
                 return {
                     ok: false,
+                    code: "insufficient_history",
+                    quartersCount: values.length,
                     reason: "Fewer than 2 quarterly Public holding values"
                 }
             }
@@ -71,7 +77,12 @@
             }
         }
 
-        return { ok: false, reason: "Public row not found in #shareholding" }
+        return {
+            ok: false,
+            code: "insufficient_history",
+            quartersCount: 0,
+            reason: "Public row not found in #shareholding"
+        }
     }
 
     const ScreenerShareholding = {

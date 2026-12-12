@@ -224,6 +224,8 @@
             candidatePaths.push(`/company/${item.symbol}/`)
         }
 
+        let sawInsufficientHistory = false
+
         for (const path of candidatePaths) {
             if (!path) continue
             const url = path.startsWith("http")
@@ -246,14 +248,25 @@
                         latest: parsed.latest
                     }
                 }
+                if (
+                    parsed.code === "insufficient_history" ||
+                    parsed.code === "missing_shareholding"
+                ) {
+                    sawInsufficientHistory = true
+                }
             } catch (_) {
                 // Try fallback path or mark failed below
             }
         }
-        return { status: "failed" }
+        return {
+            status: sawInsufficientHistory ? "insufficient_history" : "failed"
+        }
     }
 
-    async function filterByPublicHoldingReduced(items) {
+    async function filterByPublicHoldingReduced(
+        items,
+        { includeNewlyListedStocks = false } = {}
+    ) {
         const results = new Array(items.length)
         let cursor = 0
 
@@ -272,6 +285,7 @@
 
         const includedSymbols = []
         const excludedSymbols = []
+        const insufficientHistorySymbols = []
         const checkFailedSymbols = []
         const publicHoldingBySymbol = {}
 
@@ -290,6 +304,11 @@
                 includedSymbols.push(item.symbol)
             } else if (res.status === "excluded") {
                 excludedSymbols.push(item.symbol)
+            } else if (res.status === "insufficient_history") {
+                insufficientHistorySymbols.push(item.symbol)
+                if (includeNewlyListedStocks) {
+                    includedSymbols.push(item.symbol)
+                }
             } else {
                 checkFailedSymbols.push(item.symbol)
             }
@@ -298,6 +317,7 @@
         return {
             includedSymbols,
             excludedSymbols,
+            insufficientHistorySymbols,
             checkFailedSymbols,
             publicHoldingBySymbol
         }
@@ -306,6 +326,7 @@
     function buildEmptyImportResponse({
         invalid,
         excluded = [],
+        insufficientHistory = [],
         checkFailed = [],
         publicHoldingBySymbol = {},
         watchlistId = "",
@@ -321,6 +342,7 @@
             duplicates: [],
             invalid,
             excluded,
+            insufficientHistory,
             checkFailed,
             publicHoldingBySymbol,
             watchlistId,
@@ -387,9 +409,13 @@
                         let symbolsToImport = scannedSymbols
                         let preInvalidSymbols = []
                         let excludedSymbols = []
+                        let insufficientHistorySymbols = []
                         let checkFailedSymbols = []
                         let publicHoldingBySymbol = {}
                         const scannedCount = scannedSymbols.length
+                        const includeNewlyListedStocks = Boolean(
+                            msg.includeNewlyListedStocks
+                        )
 
                         if (filterPublicHoldingReduced) {
                             const allItems =
@@ -423,9 +449,13 @@
                             }
 
                             const filtered =
-                                await filterByPublicHoldingReduced(nseItems)
+                                await filterByPublicHoldingReduced(nseItems, {
+                                    includeNewlyListedStocks
+                                })
                             symbolsToImport = filtered.includedSymbols
                             excludedSymbols = filtered.excludedSymbols
+                            insufficientHistorySymbols =
+                                filtered.insufficientHistorySymbols
                             checkFailedSymbols = filtered.checkFailedSymbols
                             publicHoldingBySymbol =
                                 filtered.publicHoldingBySymbol
@@ -435,6 +465,8 @@
                                     buildEmptyImportResponse({
                                         invalid: preInvalidSymbols,
                                         excluded: excludedSymbols,
+                                        insufficientHistory:
+                                            insufficientHistorySymbols,
                                         checkFailed: checkFailedSymbols,
                                         publicHoldingBySymbol,
                                         watchlistId: msg.watchlistId || "",
@@ -496,6 +528,7 @@
                             duplicates: resultData.duplicates || [],
                             invalid: mergedInvalid,
                             excluded: excludedSymbols,
+                            insufficientHistory: insufficientHistorySymbols,
                             checkFailed: checkFailedSymbols,
                             publicHoldingBySymbol,
                             watchlistId:

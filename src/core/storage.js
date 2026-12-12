@@ -3,7 +3,8 @@
         companionBaseUrl: global.COMPANION_DEFAULT_BASE_URL,
         watchlistImportEndpoint: "/api/portfolio-watchlist/import-from-screener",
         selectedWatchlistId: "",
-        filterPublicHoldingReduced: false
+        filterPublicHoldingReduced: false,
+        includeNewlyListedStocks: false
     }
 
     function getSettings() {
@@ -34,7 +35,11 @@
                 filterPublicHoldingReduced:
                     settings.filterPublicHoldingReduced !== undefined
                         ? Boolean(settings.filterPublicHoldingReduced)
-                        : DEFAULT_SETTINGS.filterPublicHoldingReduced
+                        : DEFAULT_SETTINGS.filterPublicHoldingReduced,
+                includeNewlyListedStocks:
+                    settings.includeNewlyListedStocks !== undefined
+                        ? Boolean(settings.includeNewlyListedStocks)
+                        : DEFAULT_SETTINGS.includeNewlyListedStocks
             }
 
             chrome.storage.sync.set(syncSettings, () => {

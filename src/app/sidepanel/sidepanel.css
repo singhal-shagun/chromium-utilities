@@ -320,6 +320,12 @@ button:disabled {
     margin: 0;
 }
 
+.checkbox-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
 .checkbox-group label {
     font-weight: normal;
     font-size: 13px;
@@ -327,6 +333,17 @@ button:disabled {
     align-items: center;
     gap: 6px;
     cursor: pointer;
+}
+
+.checkbox-group label.checkbox-sub-option {
+    margin-left: 20px;
+    font-size: 12px;
+    color: #4b5563;
+}
+
+.checkbox-group label.checkbox-sub-option:has(input:disabled) {
+    opacity: 0.55;
+    cursor: not-allowed;
 }
 
 .watchlist-settings {

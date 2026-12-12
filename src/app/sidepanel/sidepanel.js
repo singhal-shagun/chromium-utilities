@@ -53,6 +53,10 @@
             "change",
             saveFilterPublicReduced
         )
+        $("#include-newly-listed").addEventListener(
+            "change",
+            saveFilterPublicReduced
+        )
         $("#watchlist-select").addEventListener(
             "change",
             handleWatchlistSelectChange
@@ -91,9 +95,15 @@
                 $("#watchlist-endpoint").value =
                     settings.watchlistImportEndpoint
             }
-            $("#filter-public-reduced").checked = Boolean(
-                settings.filterPublicHoldingReduced
-            )
+            const filterReduced = Boolean(settings.filterPublicHoldingReduced)
+            $("#filter-public-reduced").checked = filterReduced
+            const includeNewEl = $("#include-newly-listed")
+            if (includeNewEl) {
+                includeNewEl.checked = Boolean(
+                    settings.includeNewlyListedStocks
+                )
+                includeNewEl.disabled = !filterReduced
+            }
             const tab = await resolveTab()
             state.activeTabId = tab.tabId
             state.activeTabTitle = tab.title || "page"
@@ -446,10 +456,14 @@
     }
 
     async function saveFilterPublicReduced() {
+        const filterReduced = Boolean($("#filter-public-reduced")?.checked)
+        const includeNewEl = $("#include-newly-listed")
+        if (includeNewEl) {
+            includeNewEl.disabled = !filterReduced
+        }
         if (!state.settings) return
-        state.settings.filterPublicHoldingReduced = Boolean(
-            $("#filter-public-reduced")?.checked
-        )
+        state.settings.filterPublicHoldingReduced = filterReduced
+        state.settings.includeNewlyListedStocks = Boolean(includeNewEl?.checked)
         try {
             await HtmlMarkdownStorage.saveSettings(state.settings)
         } catch (_) {
@@ -507,6 +521,9 @@
             const filterPublicHoldingReduced = Boolean(
                 $("#filter-public-reduced")?.checked
             )
+            const includeNewlyListedStocks = Boolean(
+                $("#include-newly-listed")?.checked
+            )
             const actionVal = document.querySelector(
                 'input[name="watchlist-action"]:checked'
             ).value
@@ -527,6 +544,7 @@
                 action: actionVal,
                 watchlistId,
                 filterPublicHoldingReduced,
+                includeNewlyListedStocks,
                 watchlistImportEndpoint: endpointVal
             })
 
@@ -598,6 +616,7 @@
         const duplicatesSet = new Set(resp.duplicates || [])
         const invalidSet = new Set(resp.invalid || [])
         const excludedSet = new Set(resp.excluded || [])
+        const insufficientHistorySet = new Set(resp.insufficientHistory || [])
         const checkFailedSet = new Set(resp.checkFailed || [])
 
         // Map status based on membership in the original order
@@ -606,10 +625,14 @@
             let className = ""
 
             if (addedSet.has(symbol)) {
-                status = "Added"
+                status = insufficientHistorySet.has(symbol)
+                    ? "Added (New listing)"
+                    : "Added"
                 className = "status-added"
             } else if (duplicatesSet.has(symbol)) {
-                status = "Duplicate"
+                status = insufficientHistorySet.has(symbol)
+                    ? "Duplicate (New listing)"
+                    : "Duplicate"
                 className = "status-duplicate"
             } else if (invalidSet.has(symbol)) {
                 status = "Invalid/non-NSE"
@@ -626,6 +649,9 @@
                 } else {
                     status = "Public holding not reduced"
                 }
+                className = "status-excluded"
+            } else if (insufficientHistorySet.has(symbol)) {
+                status = "New listing (<2 qtrs)"
                 className = "status-excluded"
             } else if (checkFailedSet.has(symbol)) {
                 status = "Public Hold N/A"

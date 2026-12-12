@@ -53,8 +53,17 @@ test("parsePublicHoldingHistory detects unchanged Public holding as not reduced"
     assert.equal(res.reduced, false)
 })
 
-test("parsePublicHoldingHistory returns ok:false when #shareholding is missing", () => {
+test("parsePublicHoldingHistory returns ok:false with missing_shareholding when #shareholding is missing", () => {
     const res = parsePublicHoldingHistory("<html><body>No shareholding</body></html>")
     assert.equal(res.ok, false)
+    assert.equal(res.code, "missing_shareholding")
     assert.match(res.reason, /#shareholding/)
+})
+
+test("parsePublicHoldingHistory returns insufficient_history when fewer than 2 quarters exist", () => {
+    const html = makeShareholdingHtml(["28.10%"])
+    const res = parsePublicHoldingHistory(html)
+    assert.equal(res.ok, false)
+    assert.equal(res.code, "insufficient_history")
+    assert.equal(res.quartersCount, 1)
 })
