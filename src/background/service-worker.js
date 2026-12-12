@@ -216,9 +216,40 @@
     }
 
     const SCREENER_ORIGIN = "https://www.screener.in"
-    const SHAREHOLDING_CONCURRENCY = 3
+    const SHAREHOLDING_MIN_INTERVAL_MS = 850
+    const SHAREHOLDING_429_MAX_RETRIES = 2
+    const SHAREHOLDING_429_BASE_DELAY_MS = 3000
+    const SHAREHOLDING_CACHE_TTL_MS = 30 * 60 * 1000
+    const SHAREHOLDING_CACHE_MAX_ENTRIES = 500
+    const shareholdingCache = new Map()
+
+    function getCachedShareholding(symbol) {
+        const entry = shareholdingCache.get(symbol)
+        if (!entry) return null
+        if (Date.now() > entry.expiresAt) {
+            shareholdingCache.delete(symbol)
+            return null
+        }
+        return entry.result
+    }
+
+    function setCachedShareholding(symbol, result) {
+        if (shareholdingCache.size >= SHAREHOLDING_CACHE_MAX_ENTRIES) {
+            const oldestKey = shareholdingCache.keys().next().value
+            if (oldestKey !== undefined) shareholdingCache.delete(oldestKey)
+        }
+        shareholdingCache.set(symbol, {
+            result,
+            expiresAt: Date.now() + SHAREHOLDING_CACHE_TTL_MS
+        })
+    }
 
     async function fetchScreenerShareholdingStatus(item) {
+        const cached = getCachedShareholding(item.symbol)
+        if (cached) {
+            return { result: cached, fromCache: true }
+        }
+
         const candidatePaths = [item.href]
         if (item.href && item.href.includes("/consolidated/")) {
             candidatePaths.push(`/company/${item.symbol}/`)
@@ -231,66 +262,78 @@
             const url = path.startsWith("http")
                 ? path
                 : `${SCREENER_ORIGIN}${path.startsWith("/") ? "" : "/"}${path}`
-            try {
-                const res = await fetch(url, {
-                    method: "GET",
-                    credentials: "include",
-                    signal: AbortSignal.timeout(10000)
-                })
-                if (!res.ok) continue
-                const html = await res.text()
-                const parsed =
-                    ScreenerShareholding.parsePublicHoldingHistory(html)
-                if (parsed.ok) {
-                    return {
-                        status: parsed.reduced ? "included" : "excluded",
-                        previous: parsed.previous,
-                        latest: parsed.latest
-                    }
+            let res
+            for (let attempt = 0; attempt <= SHAREHOLDING_429_MAX_RETRIES; attempt += 1) {
+                try {
+                    res = await fetch(url, {
+                        method: "GET",
+                        credentials: "include",
+                        signal: AbortSignal.timeout(10000)
+                    })
+                } catch (err) {
+                    throw new Error(
+                        `Screener request failed for ${item.symbol}: ${err.message}`
+                    )
                 }
-                if (
-                    parsed.code === "insufficient_history" ||
-                    parsed.code === "missing_shareholding"
-                ) {
-                    sawInsufficientHistory = true
+
+                if (res.status !== 429) break
+                if (attempt === SHAREHOLDING_429_MAX_RETRIES) {
+                    throw new Error(
+                        "Screener.in rate-limited requests (HTTP 429). Please wait a moment and try again."
+                    )
                 }
-            } catch (_) {
-                // Try fallback path or mark failed below
+                const retryAfterSec = Number(res.headers.get("Retry-After"))
+                const waitMs =
+                    Number.isFinite(retryAfterSec) && retryAfterSec > 0
+                        ? Math.min(retryAfterSec * 1000, 15000)
+                        : SHAREHOLDING_429_BASE_DELAY_MS * (attempt + 1)
+                await new Promise((r) => setTimeout(r, waitMs))
+            }
+            if (!res.ok) continue
+
+            const html = await res.text()
+            const parsed = ScreenerShareholding.parsePublicHoldingHistory(html)
+            if (parsed.ok) {
+                const result = {
+                    status: parsed.reduced ? "included" : "excluded",
+                    previous: parsed.previous,
+                    latest: parsed.latest
+                }
+                setCachedShareholding(item.symbol, result)
+                return { result, fromCache: false }
+            }
+            if (
+                parsed.code === "insufficient_history" ||
+                parsed.code === "missing_shareholding"
+            ) {
+                sawInsufficientHistory = true
             }
         }
-        return {
+
+        const fallbackResult = {
             status: sawInsufficientHistory ? "insufficient_history" : "failed"
         }
+        if (sawInsufficientHistory) {
+            setCachedShareholding(item.symbol, fallbackResult)
+        }
+        return { result: fallbackResult, fromCache: false }
     }
 
     async function filterByPublicHoldingReduced(
         items,
         { includeNewlyListedStocks = false } = {}
     ) {
-        const results = new Array(items.length)
-        let cursor = 0
-
-        async function worker() {
-            while (cursor < items.length) {
-                const idx = cursor++
-                results[idx] = await fetchScreenerShareholdingStatus(items[idx])
-                if (cursor < items.length) {
-                    await new Promise((r) => setTimeout(r, 80))
-                }
-            }
-        }
-
-        const workerCount = Math.min(SHAREHOLDING_CONCURRENCY, items.length)
-        await Promise.all(Array.from({ length: workerCount }, () => worker()))
-
         const includedSymbols = []
         const excludedSymbols = []
         const insufficientHistorySymbols = []
         const checkFailedSymbols = []
         const publicHoldingBySymbol = {}
 
-        items.forEach((item, idx) => {
-            const res = results[idx]
+        for (let idx = 0; idx < items.length; idx += 1) {
+            const item = items[idx]
+            const { result: res, fromCache } =
+                await fetchScreenerShareholdingStatus(item)
+
             if (
                 typeof res.previous === "number" &&
                 typeof res.latest === "number"
@@ -312,7 +355,13 @@
             } else {
                 checkFailedSymbols.push(item.symbol)
             }
-        })
+
+            if (!fromCache && idx < items.length - 1) {
+                await new Promise((r) =>
+                    setTimeout(r, SHAREHOLDING_MIN_INTERVAL_MS)
+                )
+            }
+        }
 
         return {
             includedSymbols,
