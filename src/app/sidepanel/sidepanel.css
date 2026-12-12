@@ -314,9 +314,19 @@ button:disabled {
     cursor: pointer;
 }
 
-.radio-group input {
+.radio-group input,
+.checkbox-group input {
     width: auto;
     margin: 0;
+}
+
+.checkbox-group label {
+    font-weight: normal;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
 }
 
 .watchlist-settings {
@@ -453,5 +463,11 @@ button:disabled {
 .status-invalid {
     background-color: #fef2f2;
     color: #991b1b;
+    font-weight: 600;
+}
+
+.status-excluded {
+    background-color: #f3f4f6;
+    color: #4b5563;
     font-weight: 600;
 }

@@ -31,6 +31,7 @@ Provides a mechanism for users to manually trigger the import of screened compan
 - Visual DOM selector parser running in the active tab to scrape company tickers/symbols specifically from target `tr` rows under the query chain `body > main > div.card.card-large > div.responsive-holder.fill-card-width > table > tbody > tr` that carry the `data-row-company-id` attribute.
 - A **Target Watchlist** `<select>` dropdown in the Watchlist Import tab populated from `GET /api/nse/watchlists`, remembering the last-selected `watchlistId` in extension storage, plus an inline **"+ New watchlist..."** option (`POST /api/nse/watchlists`).
 - A toggle/radio selection option in the Watchlist Import tab letting the user choose between appending to or overwriting the selected watchlist *before* initiating the action.
+- An optional **"Only import stocks where Public Holding reduced"** checkbox (`filterPublicHoldingReduced`, persisted in `chrome.storage.sync`). When enabled, the service worker skips purely numeric BSE-only codes (`/^\d+$/`) locally, fetches each remaining company's Screener page (`https://www.screener.in/company/{SYMBOL}/...`, concurrency `3`), parses the `Public` row in `#shareholding`, and imports only stocks where `latestPublic < previousPublic`, listing excluded rows in the results table as `Public holding ↑: <prev>% → <latest>%` (or `=` when unchanged) in scraped order.
 - Single unified API call (`POST fullImportUrl`) triggered by the Background Service Worker executing both validation and import actions on the server.
 - Toast notifications for reporting the success or failure of the import run.
 
@@ -97,12 +98,14 @@ sequenceDiagram
 
 | Path | Action | Purpose |
 | ------ | -------- | --------- |
-| `src/core/storage.js` | **modified** | Update default settings object to include `watchlistImportEndpoint` and `selectedWatchlistId`. |
+| `manifest.json` | **modified** | Added `https://www.screener.in/*` to `host_permissions` so the service worker can fetch company `#shareholding` pages. |
+| `src/core/storage.js` | **modified** | Update default settings object to include `watchlistImportEndpoint`, `selectedWatchlistId`, and `filterPublicHoldingReduced`. |
 | `src/core/companion-api.js` | **modified** | Update `readResponseErrorDetail()` to extract `<title>` from HTML error pages (e.g. `502 - Bad Gateway`) instead of exposing raw HTML/CSS. |
-| `src/content-scripts/screener-scanner.js` | **added** | Content script that queries `body > main > div.card.card-large > div.responsive-holder.fill-card-width > table > tbody > tr[data-row-company-id]` to extract symbol tokens from link hrefs (matching `/company/(.+)/`). Exposed as `window.__SCREENER_SCAN`. |
-| `src/background/service-worker.js` | **modified** | Added `fetchCompanionJson()` helper, `get-watchlists` (`GET /api/nse/watchlists`), and `create-watchlist` (`POST /api/nse/watchlists`) handlers; updated `import-watchlist` to send `watchlistId`, return `watchlistName`, manage keep-alive heartbeats, and fire `chrome.notifications`. |
-| `src/app/sidepanel/sidepanel.html` | **modified** | Restructured into a **tabbed layout** (`HTML → MD` and `Watchlist Import`). Added the **Target Watchlist** `<select>` dropdown, refresh (`↻`) button, inline `#new-watchlist-row` creation controls, append/overwrite radio options, "Import into Watchlist" button, collapsible `<details>` endpoint setting, status area, and `#import-results-container`. |
-| `src/app/sidepanel/sidepanel.js` | **modified** | Added `switchTab()`, `loadWatchlists()`, inline watchlist creation (`handleCreateWatchlist()`), persisted `selectedWatchlistId`, stale-error clearing on retry, `handleWatchlistImport()` (including `watchlistId`), and `renderImportResults()`. |
+| `src/core/screener-shareholding.js` | **added** | Pure HTML parser (`parsePublicHoldingHistory`) that extracts the `Public` row from Screener.in's `#shareholding` section and compares the latest two quarters. |
+| `src/content-scripts/screener-scanner.js` | **added** | Content script that queries `body > main > div.card.card-large > div.responsive-holder.fill-card-width > table > tbody > tr[data-row-company-id]` to extract `{ symbol, href }` pairs in scraped order. Exposed as `window.__SCREENER_SCAN`. |
+| `src/background/service-worker.js` | **modified** | Added `fetchCompanionJson()` helper, `get-watchlists` (`GET /api/nse/watchlists`), `create-watchlist` (`POST /api/nse/watchlists`), and `filterByPublicHoldingReduced()` (concurrency `3`, skipping numeric BSE-only codes locally); updated `import-watchlist` to send `watchlistId` and return `watchlistName`, `excluded`, `checkFailed`, and `publicHoldingBySymbol`. |
+| `src/app/sidepanel/sidepanel.html` | **modified** | Restructured into a **tabbed layout** (`HTML → MD` and `Watchlist Import`). Added the **Target Watchlist** `<select>` dropdown, refresh (`↻`) button, inline `#new-watchlist-row` creation controls, append/overwrite radio options, `"Only import stocks where Public Holding reduced"` checkbox, "Import into Watchlist" button, collapsible `<details>` endpoint setting, status area, and `#import-results-container`. |
+| `src/app/sidepanel/sidepanel.js` | **modified** | Added `switchTab()`, `loadWatchlists()`, inline watchlist creation (`handleCreateWatchlist()`), persisted `selectedWatchlistId` and `filterPublicHoldingReduced`, stale-error clearing on retry, `handleWatchlistImport()`, and `renderImportResults()` (including `Public holding ↑: <prev>% → <latest>%` and `Public Hold N/A` statuses). |
 | `src/app/sidepanel/sidepanel.css` | **modified** | Added styles for `.tabs-header`, `.tab-button`, `.tab-panel`, `.watchlist-section`, `.watchlist-target-group`, `.watchlist-select-row`, `.new-watchlist-row`, `.watchlist-controls`, `.radio-group`, `.watchlist-settings`, `.watchlist-status`, and `.import-table`. |
 
 ### Watchlist Application (shagun-agent)
@@ -131,4 +134,4 @@ sequenceDiagram
 
 ## 📚 References
 
-- [Companion Watchlist Import Plan](../../D:/Tutorials/Javascript/shagun-agent/plans/import-screener-watchlist/plan.md)
+- [Companion Watchlist Import Plan](D:\Tutorials\Javascript\shagun-agent\docs\import-screener-watchlist\plan.md)

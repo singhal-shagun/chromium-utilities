@@ -1,40 +1,64 @@
-; (function () {
-    function scanScreenerStocks() {
+; (function (global) {
+    function extractRowItem(row) {
+        const links = Array.from(row.querySelectorAll('a[href*="/company/"]'))
+        for (const link of links) {
+            const href = link.getAttribute("href") || ""
+            const match = href.match(/\/company\/([^\/]+)/)
+            if (match && match[1]) {
+                const symbol = match[1].trim().toUpperCase()
+                if (symbol) {
+                    return { symbol, href }
+                }
+            }
+        }
+        return null
+    }
+
+    function scanScreenerStocks(_options = {}, doc = document) {
         try {
-            const rowSelector =
-                "body > main > div.card.card-large > div.responsive-holder.fill-card-width > table > tbody > tr[data-row-company-id]"
-            const rows = Array.from(document.querySelectorAll(rowSelector))
+            const tableSelector =
+                "body > main > div.card.card-large > div.responsive-holder.fill-card-width > table"
+            const table = doc.querySelector(tableSelector)
+            const rows = table
+                ? Array.from(table.querySelectorAll("tbody > tr[data-row-company-id]"))
+                : []
+
             const symbols = []
+            const items = []
+            const seen = new Set()
 
             for (const row of rows) {
-                const links = Array.from(
-                    row.querySelectorAll('a[href*="/company/"]')
-                )
-                for (const link of links) {
-                    const href = link.getAttribute("href") || ""
-                    const match = href.match(/\/company\/([^\/]+)/)
-                    if (match && match[1]) {
-                        const symbol = match[1].trim().toUpperCase()
-                        if (symbol && !symbols.includes(symbol)) {
-                            symbols.push(symbol)
-                        }
-                    }
+                const item = extractRowItem(row)
+                if (item && !seen.has(item.symbol)) {
+                    seen.add(item.symbol)
+                    symbols.push(item.symbol)
+                    items.push(item)
                 }
             }
 
             return {
                 ok: true,
                 symbols: symbols,
+                items: items,
+                scannedCount: symbols.length,
                 error: ""
             }
         } catch (error) {
             return {
                 ok: false,
                 symbols: [],
+                items: [],
+                scannedCount: 0,
                 error: error.message || "Failed to scan Screener stocks."
             }
         }
     }
 
-    window.__SCREENER_SCAN = scanScreenerStocks
-})()
+    global.__SCREENER_SCAN = scanScreenerStocks
+
+    if (typeof module !== "undefined" && module.exports) {
+        module.exports = {
+            scanScreenerStocks
+        }
+    }
+})(typeof window !== "undefined" ? window : globalThis)

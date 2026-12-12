@@ -1,7 +1,11 @@
 ; (function () {
     "use strict"
 
-    importScripts("../core/constants.js", "../core/companion-api.js")
+    importScripts(
+        "../core/constants.js",
+        "../core/companion-api.js",
+        "../core/screener-shareholding.js"
+    )
 
     const DEFAULT_BASE_URL = globalThis.COMPANION_DEFAULT_BASE_URL
     const MAX_HTML_BYTES = 1024 * 1024
@@ -211,6 +215,122 @@
         return response.json()
     }
 
+    const SCREENER_ORIGIN = "https://www.screener.in"
+    const SHAREHOLDING_CONCURRENCY = 3
+
+    async function fetchScreenerShareholdingStatus(item) {
+        const candidatePaths = [item.href]
+        if (item.href && item.href.includes("/consolidated/")) {
+            candidatePaths.push(`/company/${item.symbol}/`)
+        }
+
+        for (const path of candidatePaths) {
+            if (!path) continue
+            const url = path.startsWith("http")
+                ? path
+                : `${SCREENER_ORIGIN}${path.startsWith("/") ? "" : "/"}${path}`
+            try {
+                const res = await fetch(url, {
+                    method: "GET",
+                    credentials: "include",
+                    signal: AbortSignal.timeout(10000)
+                })
+                if (!res.ok) continue
+                const html = await res.text()
+                const parsed =
+                    ScreenerShareholding.parsePublicHoldingHistory(html)
+                if (parsed.ok) {
+                    return {
+                        status: parsed.reduced ? "included" : "excluded",
+                        previous: parsed.previous,
+                        latest: parsed.latest
+                    }
+                }
+            } catch (_) {
+                // Try fallback path or mark failed below
+            }
+        }
+        return { status: "failed" }
+    }
+
+    async function filterByPublicHoldingReduced(items) {
+        const results = new Array(items.length)
+        let cursor = 0
+
+        async function worker() {
+            while (cursor < items.length) {
+                const idx = cursor++
+                results[idx] = await fetchScreenerShareholdingStatus(items[idx])
+                if (cursor < items.length) {
+                    await new Promise((r) => setTimeout(r, 80))
+                }
+            }
+        }
+
+        const workerCount = Math.min(SHAREHOLDING_CONCURRENCY, items.length)
+        await Promise.all(Array.from({ length: workerCount }, () => worker()))
+
+        const includedSymbols = []
+        const excludedSymbols = []
+        const checkFailedSymbols = []
+        const publicHoldingBySymbol = {}
+
+        items.forEach((item, idx) => {
+            const res = results[idx]
+            if (
+                typeof res.previous === "number" &&
+                typeof res.latest === "number"
+            ) {
+                publicHoldingBySymbol[item.symbol] = {
+                    previous: res.previous,
+                    latest: res.latest
+                }
+            }
+            if (res.status === "included") {
+                includedSymbols.push(item.symbol)
+            } else if (res.status === "excluded") {
+                excludedSymbols.push(item.symbol)
+            } else {
+                checkFailedSymbols.push(item.symbol)
+            }
+        })
+
+        return {
+            includedSymbols,
+            excludedSymbols,
+            checkFailedSymbols,
+            publicHoldingBySymbol
+        }
+    }
+
+    function buildEmptyImportResponse({
+        invalid,
+        excluded = [],
+        checkFailed = [],
+        publicHoldingBySymbol = {},
+        watchlistId = "",
+        scannedCount,
+        symbols
+    }) {
+        return {
+            ok: true,
+            importedCount: 0,
+            skippedCount: invalid.length,
+            duplicatesCount: 0,
+            added: [],
+            duplicates: [],
+            invalid,
+            excluded,
+            checkFailed,
+            publicHoldingBySymbol,
+            watchlistId,
+            watchlistName: "",
+            scannedCount,
+            matchedCount: 0,
+            symbols
+        }
+    }
+
     // ─── Message handler (side panel ↔ service worker) ─────────────
 
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -222,6 +342,9 @@
                         files: ["src/content-scripts/screener-scanner.js"]
                     })
 
+                    const filterPublicHoldingReduced = Boolean(
+                        msg.filterPublicHoldingReduced
+                    )
                     const frames = await chrome.scripting.executeScript({
                         target: { tabId: msg.tabId },
                         func: () => {
@@ -244,8 +367,11 @@
                         )
                     }
 
-                    const { symbols } = scanResult
-                    if (symbols.length === 0) {
+                    const {
+                        symbols: scannedSymbols,
+                        items: scannedItems = []
+                    } = scanResult
+                    if (scannedSymbols.length === 0) {
                         throw new Error(
                             "No stock symbols found in the Screener table."
                         )
@@ -258,6 +384,68 @@
                     const heartbeat = createHeartbeat()
                     heartbeat.start()
                     try {
+                        let symbolsToImport = scannedSymbols
+                        let preInvalidSymbols = []
+                        let excludedSymbols = []
+                        let checkFailedSymbols = []
+                        let publicHoldingBySymbol = {}
+                        const scannedCount = scannedSymbols.length
+
+                        if (filterPublicHoldingReduced) {
+                            const allItems =
+                                scannedItems.length > 0
+                                    ? scannedItems
+                                    : scannedSymbols.map((s) => ({
+                                          symbol: s,
+                                          href: `/company/${s}/`
+                                      }))
+                            // BSE-only companies on Screener.in use purely numeric scrip codes
+                            // (e.g. /company/543210/), whereas NSE tickers contain letters.
+                            const nseItems = []
+                            for (const item of allItems) {
+                                if (/^\d+$/.test(item.symbol)) {
+                                    preInvalidSymbols.push(item.symbol)
+                                } else {
+                                    nseItems.push(item)
+                                }
+                            }
+
+                            if (nseItems.length === 0) {
+                                sendResponse(
+                                    buildEmptyImportResponse({
+                                        invalid: preInvalidSymbols,
+                                        watchlistId: msg.watchlistId || "",
+                                        scannedCount,
+                                        symbols: scannedSymbols
+                                    })
+                                )
+                                return
+                            }
+
+                            const filtered =
+                                await filterByPublicHoldingReduced(nseItems)
+                            symbolsToImport = filtered.includedSymbols
+                            excludedSymbols = filtered.excludedSymbols
+                            checkFailedSymbols = filtered.checkFailedSymbols
+                            publicHoldingBySymbol =
+                                filtered.publicHoldingBySymbol
+
+                            if (symbolsToImport.length === 0) {
+                                sendResponse(
+                                    buildEmptyImportResponse({
+                                        invalid: preInvalidSymbols,
+                                        excluded: excludedSymbols,
+                                        checkFailed: checkFailedSymbols,
+                                        publicHoldingBySymbol,
+                                        watchlistId: msg.watchlistId || "",
+                                        scannedCount,
+                                        symbols: scannedSymbols
+                                    })
+                                )
+                                return
+                            }
+                        }
+
                         const resultData = await fetchCompanionJson(
                             endpoint,
                             {
@@ -267,7 +455,7 @@
                                         "application/json; charset=utf-8"
                                 },
                                 body: JSON.stringify({
-                                    symbols: symbols,
+                                    symbols: symbolsToImport,
                                     action: msg.action,
                                     ...(msg.watchlistId
                                         ? { watchlistId: msg.watchlistId }
@@ -276,12 +464,19 @@
                             },
                             15000
                         )
+                        const mergedInvalid = Array.from(
+                            new Set([
+                                ...preInvalidSymbols,
+                                ...(Array.isArray(resultData.invalid)
+                                    ? resultData.invalid
+                                    : [])
+                            ])
+                        )
                         const importedCount = Array.isArray(resultData.added)
                             ? resultData.added.length
-                            : (resultData.importedCount ?? symbols.length)
-                        const skippedCount = Array.isArray(resultData.invalid)
-                            ? resultData.invalid.length
-                            : (resultData.skippedCount ?? 0)
+                            : (resultData.importedCount ??
+                              symbolsToImport.length)
+                        const skippedCount = mergedInvalid.length
                         const duplicatesCount = Array.isArray(resultData.duplicates)
                             ? resultData.duplicates.length
                             : 0
@@ -299,10 +494,16 @@
                             duplicatesCount: duplicatesCount,
                             added: resultData.added || [],
                             duplicates: resultData.duplicates || [],
-                            invalid: resultData.invalid || [],
-                            watchlistId: resultData.watchlistId || msg.watchlistId || "",
+                            invalid: mergedInvalid,
+                            excluded: excludedSymbols,
+                            checkFailed: checkFailedSymbols,
+                            publicHoldingBySymbol,
+                            watchlistId:
+                                resultData.watchlistId || msg.watchlistId || "",
                             watchlistName: resultData.watchlistName || "",
-                            symbols: symbols
+                            scannedCount: scannedCount,
+                            matchedCount: symbolsToImport.length,
+                            symbols: scannedSymbols
                         })
                     } finally {
                         heartbeat.stop()

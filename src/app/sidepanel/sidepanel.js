@@ -49,6 +49,10 @@
             "change",
             saveWatchlistEndpoint
         )
+        $("#filter-public-reduced").addEventListener(
+            "change",
+            saveFilterPublicReduced
+        )
         $("#watchlist-select").addEventListener(
             "change",
             handleWatchlistSelectChange
@@ -87,6 +91,9 @@
                 $("#watchlist-endpoint").value =
                     settings.watchlistImportEndpoint
             }
+            $("#filter-public-reduced").checked = Boolean(
+                settings.filterPublicHoldingReduced
+            )
             const tab = await resolveTab()
             state.activeTabId = tab.tabId
             state.activeTabTitle = tab.title || "page"
@@ -438,6 +445,18 @@
         }
     }
 
+    async function saveFilterPublicReduced() {
+        if (!state.settings) return
+        state.settings.filterPublicHoldingReduced = Boolean(
+            $("#filter-public-reduced")?.checked
+        )
+        try {
+            await HtmlMarkdownStorage.saveSettings(state.settings)
+        } catch (_) {
+            // Non-fatal persistence failure
+        }
+    }
+
     async function saveWatchlistEndpoint() {
         const val = $("#watchlist-endpoint").value.trim()
         if (!val) return
@@ -485,6 +504,9 @@
                 return
             }
 
+            const filterPublicHoldingReduced = Boolean(
+                $("#filter-public-reduced")?.checked
+            )
             const actionVal = document.querySelector(
                 'input[name="watchlist-action"]:checked'
             ).value
@@ -492,13 +514,19 @@
                 $("#watchlist-endpoint").value.trim() ||
                 HtmlMarkdownStorage.DEFAULT_SETTINGS.watchlistImportEndpoint
 
-            setWatchlistStatus("Scanning page and importing...", "info")
+            setWatchlistStatus(
+                filterPublicHoldingReduced
+                    ? "Scanning page and checking Public Holding..."
+                    : "Scanning page and importing...",
+                "info"
+            )
 
             const resp = await sendWithPermissionRetry({
                 type: "import-watchlist",
                 tabId: tab.tabId,
                 action: actionVal,
                 watchlistId,
+                filterPublicHoldingReduced,
                 watchlistImportEndpoint: endpointVal
             })
 
@@ -511,10 +539,22 @@
                 )
             }
 
+            if (filterPublicHoldingReduced && resp.matchedCount === 0) {
+                setWatchlistStatus(
+                    `0 of ${resp.scannedCount} scanned rows matched the Public Holding reduced filter.`,
+                    "info"
+                )
+                renderImportResults(resp)
+                return
+            }
+
             const targetLabel = resp.watchlistName
                 ? ` into "${resp.watchlistName}"`
                 : ""
             let statusMsg = `Successfully imported ${resp.importedCount} stocks${targetLabel}.`
+            if (filterPublicHoldingReduced && typeof resp.scannedCount === "number") {
+                statusMsg += ` (${resp.matchedCount} of ${resp.scannedCount} scanned rows matched).`
+            }
             if ((resp.skippedCount || 0) > 0 || (resp.duplicatesCount || 0) > 0) {
                 statusMsg += ` (skipped: ${resp.skippedCount || 0} non-NSE, ${resp.duplicatesCount || 0} duplicate(s)).`
             }
@@ -557,6 +597,8 @@
         const addedSet = new Set(resp.added || [])
         const duplicatesSet = new Set(resp.duplicates || [])
         const invalidSet = new Set(resp.invalid || [])
+        const excludedSet = new Set(resp.excluded || [])
+        const checkFailedSet = new Set(resp.checkFailed || [])
 
         // Map status based on membership in the original order
         for (const symbol of resp.symbols) {
@@ -572,6 +614,22 @@
             } else if (invalidSet.has(symbol)) {
                 status = "Invalid/non-NSE"
                 className = "status-invalid"
+            } else if (excludedSet.has(symbol)) {
+                const holding = resp.publicHoldingBySymbol?.[symbol]
+                if (
+                    holding &&
+                    typeof holding.previous === "number" &&
+                    typeof holding.latest === "number"
+                ) {
+                    const trend = holding.latest > holding.previous ? "↑" : "="
+                    status = `Public holding ${trend}: ${holding.previous}% → ${holding.latest}%`
+                } else {
+                    status = "Public holding not reduced"
+                }
+                className = "status-excluded"
+            } else if (checkFailedSet.has(symbol)) {
+                status = "Public Hold N/A"
+                className = "status-duplicate"
             } else {
                 continue
             }

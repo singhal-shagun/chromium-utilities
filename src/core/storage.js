@@ -2,7 +2,8 @@
     const DEFAULT_SETTINGS = {
         companionBaseUrl: global.COMPANION_DEFAULT_BASE_URL,
         watchlistImportEndpoint: "/api/portfolio-watchlist/import-from-screener",
-        selectedWatchlistId: ""
+        selectedWatchlistId: "",
+        filterPublicHoldingReduced: false
     }
 
     function getSettings() {
@@ -29,7 +30,11 @@
                 selectedWatchlistId:
                     settings.selectedWatchlistId !== undefined
                         ? settings.selectedWatchlistId
-                        : DEFAULT_SETTINGS.selectedWatchlistId
+                        : DEFAULT_SETTINGS.selectedWatchlistId,
+                filterPublicHoldingReduced:
+                    settings.filterPublicHoldingReduced !== undefined
+                        ? Boolean(settings.filterPublicHoldingReduced)
+                        : DEFAULT_SETTINGS.filterPublicHoldingReduced
             }
 
             chrome.storage.sync.set(syncSettings, () => {
