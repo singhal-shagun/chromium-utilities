@@ -4,7 +4,8 @@
     importScripts(
         "../core/constants.js",
         "../core/companion-api.js",
-        "../core/screener-shareholding.js"
+        "../core/screener-shareholding.js",
+        "../core/screener-fundamentals.js"
     )
 
     const DEFAULT_BASE_URL = globalThis.COMPANION_DEFAULT_BASE_URL
@@ -293,11 +294,14 @@
 
             const html = await res.text()
             const parsed = ScreenerShareholding.parsePublicHoldingHistory(html)
+            const fundParsed = ScreenerFundamentals.parseCompanyFundamentals(html)
+            const fundamentals = fundParsed?.ok ? fundParsed.data : null
             if (parsed.ok) {
                 const result = {
                     status: parsed.reduced ? "included" : "excluded",
                     previous: parsed.previous,
-                    latest: parsed.latest
+                    latest: parsed.latest,
+                    fundamentals
                 }
                 setCachedShareholding(item.symbol, result)
                 return { result, fromCache: false }
@@ -307,6 +311,14 @@
                 parsed.code === "missing_shareholding"
             ) {
                 sawInsufficientHistory = true
+                if (fundamentals) {
+                    const fallbackWithFund = {
+                        status: "insufficient_history",
+                        fundamentals
+                    }
+                    setCachedShareholding(item.symbol, fallbackWithFund)
+                    return { result: fallbackWithFund, fromCache: false }
+                }
             }
         }
 
@@ -328,11 +340,16 @@
         const insufficientHistorySymbols = []
         const checkFailedSymbols = []
         const publicHoldingBySymbol = {}
+        const fundamentalsBySymbol = {}
 
         for (let idx = 0; idx < items.length; idx += 1) {
             const item = items[idx]
             const { result: res, fromCache } =
                 await fetchScreenerShareholdingStatus(item)
+
+            if (res.fundamentals) {
+                fundamentalsBySymbol[item.symbol] = res.fundamentals
+            }
 
             if (
                 typeof res.previous === "number" &&
@@ -368,7 +385,8 @@
             excludedSymbols,
             insufficientHistorySymbols,
             checkFailedSymbols,
-            publicHoldingBySymbol
+            publicHoldingBySymbol,
+            fundamentalsBySymbol
         }
     }
 
@@ -461,6 +479,7 @@
                         let insufficientHistorySymbols = []
                         let checkFailedSymbols = []
                         let publicHoldingBySymbol = {}
+                        let fundamentalsBySymbol = {}
                         const scannedCount = scannedSymbols.length
                         const includeNewlyListedStocks = Boolean(
                             msg.includeNewlyListedStocks
@@ -508,6 +527,8 @@
                             checkFailedSymbols = filtered.checkFailedSymbols
                             publicHoldingBySymbol =
                                 filtered.publicHoldingBySymbol
+                            fundamentalsBySymbol =
+                                filtered.fundamentalsBySymbol || {}
 
                             if (symbolsToImport.length === 0) {
                                 sendResponse(
@@ -525,6 +546,13 @@
                                 )
                                 return
                             }
+                        } else if (scannedItems.length === 1 && !/^\d+$/.test(scannedItems[0].symbol)) {
+                            try {
+                                const { result: singleRes } = await fetchScreenerShareholdingStatus(scannedItems[0])
+                                if (singleRes?.fundamentals) {
+                                    fundamentalsBySymbol[scannedItems[0].symbol] = singleRes.fundamentals
+                                }
+                            } catch {}
                         }
 
                         const resultData = await fetchCompanionJson(
@@ -540,6 +568,9 @@
                                     action: msg.action,
                                     ...(msg.watchlistId
                                         ? { watchlistId: msg.watchlistId }
+                                        : {}),
+                                    ...(Object.keys(fundamentalsBySymbol).length > 0
+                                        ? { fundamentalsBySymbol }
                                         : {})
                                 })
                             },

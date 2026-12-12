@@ -36,6 +36,32 @@
                 }
             }
 
+            if (symbols.length === 0) {
+                const path = String(doc.location?.pathname || global.location?.pathname || "")
+                const compMatch = path.match(/\/company\/([^\/]+)/i)
+                if (compMatch && compMatch[1]) {
+                    const symbol = compMatch[1].trim().toUpperCase()
+                    if (symbol) {
+                        symbols.push(symbol)
+                        items.push({ symbol, href: path })
+                    }
+                } else {
+                    const fallbackLinks = Array.from(doc.querySelectorAll('a[href*="/company/"]'))
+                    for (const link of fallbackLinks) {
+                        const href = link.getAttribute("href") || ""
+                        const match = href.match(/\/company\/([^\/]+)/)
+                        if (match && match[1]) {
+                            const symbol = match[1].trim().toUpperCase()
+                            if (symbol && !seen.has(symbol)) {
+                                seen.add(symbol)
+                                symbols.push(symbol)
+                                items.push({ symbol, href })
+                            }
+                        }
+                    }
+                }
+            }
+
             return {
                 ok: true,
                 symbols: symbols,

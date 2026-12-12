@@ -498,10 +498,10 @@
             state.activeTabTitle = tab.title || "page"
             state.activeTabUrl = tab.url || ""
 
-            const pattern = /^https:\/\/(www\.)?screener\.in\/screens\//i
+            const pattern = /^https:\/\/(www\.)?screener\.in\//i
             if (!pattern.test(state.activeTabUrl)) {
                 setWatchlistStatus(
-                    "This feature is designed to work only on URLs matching the https://www.screener.in/screens/* pattern.",
+                    "This feature works on https://www.screener.in/* pages.",
                     "error"
                 )
                 btn.disabled = false
